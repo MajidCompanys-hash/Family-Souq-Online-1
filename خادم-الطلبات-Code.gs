@@ -1,11 +1,11 @@
 /**
- * خادم طلبات الكتالوج — إدارة أعمالي — الإصدار 30 (Server v30)
+ * خادم طلبات الكتالوج — إدارة أعمالي — الإصدار 33 (Server v33)
  * يحفظ طلبات الزبائن فور إرسالها في Google Sheets، ويقدّم الكتالوج المنشور من التطبيق.
  * تصميم وبرمجة: م. ماجد الرميمي
  * لا تغيّر السطر التالي: مفتاح المالك الذي يربط هذا الخادم بتطبيقك.
  */
 const OWNER_KEY = "__KEY__";
-const SRV_V = 30; // server version — every reply reports this one number
+const SRV_V = 33; // server version — every reply reports this one number
 const SHEET_NAME = "الطلبات";
 
 function _json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -1107,6 +1107,9 @@ function _ssNeed(a, b, s, m) {
   if (a === "mmode" || a === "mcset") return "store.settings";
   if (a === "pushsub") return _ssCan(s, "orders.view") ? "orders.view" : "qa.reply";
   if (a === "mpwset" || a === "mlink") return "owner";
+  if (a === "spm") return "orders.view";
+  if (a === "spmdec") return "orders.confirm";
+  if (a === "spmcons") return "owner";
   if (a === "msub") {
     const p = b.prod || {}; const k = p.kind || "prod";
     if (k === "prod") return "products.add";
@@ -1198,6 +1201,88 @@ function _aiag(p) { if (p.key !== OWNER_KEY) return _json({ ok: false, error: "a
   const r = _sbCall("bridge_ai_agents", {}); if (!r || r.ok === false) return _json({ ok: false, error: "db" });
   return _json({ ok: true, l: r.l || [] }); }
 
+/* (v31, 3.54) «الدفع عند الراتب» — phase 1: settings, scopes, manual verification. Owner key only; the database checks
+   every value itself (and refuses «live» without the legal-review reference). No customer-facing action yet. */
+function _spOwner(p) { return p.key === OWNER_KEY && !!_sbCfg(); }
+function _spget(p) { if (p.key !== OWNER_KEY) return _json({ ok: false, error: "auth" });
+  if (!_sbCfg()) return _json({ ok: true, off: true });
+  const a = _sbCall("bridge_sp_get", {}); if (!a || a.ok === false) return _json({ ok: false, error: "db" });
+  const v = _sbCall("bridge_sp_verifs", {}); a.verifs = (v && v.verifs) || []; return _json(a); }
+function _spset(b) { if (!_spOwner(b)) return _json({ ok: false, error: "auth" });
+  const r = _sbCall("bridge_sp_set", { by: "owner", settings: b.settings || {} }); return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spscope(b) { if (!_spOwner(b)) return _json({ ok: false, error: "auth" });
+  const r = _sbCall("bridge_sp_scope", { kind: _clean(b.kind, 12), ref: _clean(b.ref, 80), allow: !!b.allow, reason: _clean(b.reason, 200), id: _clean(b.id, 40), remove: !!b.remove, by: "owner" });
+  return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spverify(b) { if (!_spOwner(b)) return _json({ ok: false, error: "auth" });
+  const r = _sbCall("bridge_sp_verify", { phone: _clean(b.phone, 20), result: _clean(b.result, 10), note: _clean(b.note, 300), by: "owner" });
+  return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spquote(b) { if (!_spOwner(b)) return _json({ ok: false, error: "auth" });
+  const r = _sbCall("bridge_sp_quote", b.q || {}); return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+
+/* (v32, 3.55) «الدفع عند الراتب» — phase 2: merchant approvals. The partner's private link or session identifies the store;
+   the database returns only that store's own requests (its products and amounts — never the customer). Session staff need
+   «orders.view» to see, «orders.confirm» to decide; only the store owner signs a written auto-approval. */
+function _spmSeller(b) { const m = _mget(_clean(b.token, 40)); return m && m.mid ? m.mid : ""; }
+function _spm(b) { const mid = _spmSeller(b); if (!mid) return _json({ ok: false, error: "token" });
+  if (!_sbCfg()) return _json({ ok: true, off: true });
+  const r = _sbCall("bridge_sp_merchant", { legacy: mid }); return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spmdec(b) { const mid = _spmSeller(b); if (!mid) return _json({ ok: false, error: "token" });
+  const by = b.__ss ? (b.__ss.r === "owner" ? "owner" : "staff:" + _clean(b.__ss.e, 80)) : "link";
+  const r = _sbCall("bridge_sp_decide", { legacy: mid, id: _clean(b.id, 40), decision: _clean(b.decision, 10), reason: _clean(b.reason, 300), by: by });
+  return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spmcons(b) { const mid = _spmSeller(b); if (!mid) return _json({ ok: false, error: "token" });
+  const c = b.c || {}; const r = _sbCall("bridge_sp_consent", { legacy: mid, action: _clean(b.act, 8), id: _clean(b.id, 40),
+    cats: (c.cats || []).slice(0, 30).map(function (x) { return _clean(x, 60); }), max_order_baisa: +c.max_order_baisa || 0, max_deferred_baisa: +c.max_deferred_baisa || 0,
+    min_deposit_pct: +c.min_deposit_pct || 0, from: _clean(c.from, 10), to: _clean(c.to, 10), except: _clean(c.except, 300), terms: _clean(c.terms, 1500) });
+  return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spreq(p) { if (p.key !== OWNER_KEY) return _json({ ok: false, error: "auth" });
+  if (!_sbCfg()) return _json({ ok: true, off: true });
+  const s = _sbCall("bridge_sp_sweep", {}); const r = _sbCall("bridge_sp_requests", {}); if (!r || r.ok === false) return _json({ ok: false, error: "db" });
+  r.sweep = s && s.ok ? s : null; return _json(r); }
+
+/* (v33, 3.56) «الدفع عند الراتب» — phase 3: the customer. Only a signed-in customer (their own session) can ask for a quote,
+   order with salary payment, see their own salary orders and agree. The amounts are computed by the database from stored
+   prices; the page never decides them. Coupons, points and per-piece prices do not combine with salary payment. */
+function _spcPh(b) { return b && b.s ? _acSess(b.s) : null; }
+function _spcItems(items) { return items.map(function (i) { return { id: i.id, qty: i.qty }; }); }
+function _spcq(b) { const ph = _spcPh(b); if (!ph) return _json({ ok: false, error: "session" });
+  if (!_sbCfg()) return _json({ ok: true, eligible: false, why: ["service_off"] });
+  const items = (b.items || []).slice(0, 200).map(function (i) { return { id: _clean(i.id, 60), qty: Math.max(0, +i.qty || 0) }; });
+  const r = _sbCall("bridge_sp_quote", { items: items, phone: ph, delivery_fee_baisa: Math.max(0, Math.round(+b.fee * 1000) || 0), delivery_choice: _clean(b.choice, 12),
+    deposit_baisa: b.dep === "" || b.dep == null ? "" : Math.max(0, Math.round(+b.dep) || 0) });
+  return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spPre(o, pr, items, fee) {
+  const no = function (e, why) { return { err: { ok: false, error: e, why: why || [] } }; };
+  if (!_sbCfg()) return no("sal", ["service_off"]);
+  const ph = pr.ph; if (!ph) return no("sal_login");
+  if (_ph8(o.phone) !== _ph8(ph)) return no("sal_phone");
+  if (pr.disc > 0 || pr.ptsDisc > 0) return no("sal_disc");
+  if (items.some(function (i) { return i.mode === "piece"; })) return no("sal_piece");
+  const dep = o.spdep === "" || o.spdep == null ? "" : Math.max(0, Math.round(+o.spdep) || 0);
+  const choice = _clean(o.spd, 12), due = _clean(o.spdue, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return no("sal_due");
+  const q = _sbCall("bridge_sp_quote", { items: _spcItems(items), phone: ph, delivery_fee_baisa: Math.round(fee * 1000), delivery_choice: choice, deposit_baisa: dep });
+  if (!q || q.ok === false) return no("sal", ["db"]);
+  if (!q.eligible) return no("sal", q.why || []);
+  return { ph: ph, choice: q.delivery_choice, dep: dep, due: due };
+}
+function _spMake(ord, sp) {
+  try { const b = _sbCall("bridge_order", ord); if (!b || b.ok === false) return { ok: false, error: "db" };
+    const r = _sbCall("bridge_sp_create", { order_legacy: ord.id, phone: sp.ph, delivery_fee_baisa: Math.round(ord.fee * 1000), delivery_choice: sp.choice,
+      deposit_baisa: sp.dep, due_on: sp.due, idem: ord.number });
+    return r && r.ok !== undefined ? r : { ok: false, error: "db" }; } catch (e) { return { ok: false, error: "db" }; } }
+function _spcl(b) { const ph = _spcPh(b); if (!ph) return _json({ ok: false, error: "session" });
+  if (!_sbCfg()) return _json({ ok: true, orders: [] });
+  const r = _sbCall("bridge_sp_customer", { phone: ph }); return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spcag(b) { const ph = _spcPh(b); if (!ph) return _json({ ok: false, error: "session" });
+  if (!_sbCfg()) return _json({ ok: false, error: "off" });
+  const c = b.consents || {}; const r = _sbCall("bridge_sp_agree", { phone: ph, id: _clean(b.id, 40), marketing: !!b.marketing, tech_ref: "web:" + _clean(b.ua, 80),
+    consents: { read: c.read === true, amounts: c.amounts === true, date: c.date === true, delivery: c.delivery === true, contact: c.contact === true } });
+  return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+function _spccan(b) { const ph = _spcPh(b); if (!ph) return _json({ ok: false, error: "session" });
+  if (!_sbCfg()) return _json({ ok: false, error: "off" });
+  const r = _sbCall("bridge_sp_ccancel", { phone: ph, id: _clean(b.id, 40) }); return _json(r && r.ok !== undefined ? r : { ok: false, error: "db" }); }
+
 function doGet(e) {
   const p = (e && e.parameter) || {};
   try {
@@ -1205,6 +1290,8 @@ function doGet(e) {
     { const sg = _ssIn(p, p.action, "g"); if (sg) return sg; }
     if (p.action === "maccs") return _maccs(p);
     if (p.action === "aiag") return _aiag(p);
+    if (p.action === "spget") return _spget(p);
+    if (p.action === "spreq") return _spreq(p);
     if (p.action === "mvstat") return _mvStat(p);
     if (p.action === "mvexp") return _mvExp(p);
     if (p.action === "mecst") return _mecst(p);
@@ -1267,6 +1354,17 @@ function doPost(e) {
     if (b.action === "mjwt") return _mjwt(b);
     if (b.action === "msout") return _msout(b);
     if (b.action === "mlink") return _mlink(b);
+    if (b.action === "spset") return _spset(b);
+    if (b.action === "spscope") return _spscope(b);
+    if (b.action === "spverify") return _spverify(b);
+    if (b.action === "spquote") return _spquote(b);
+    if (b.action === "spm") return _spm(b);
+    if (b.action === "spmdec") return _spmdec(b);
+    if (b.action === "spmcons") return _spmcons(b);
+    if (b.action === "spcq") return _spcq(b);
+    if (b.action === "spcl") return _spcl(b);
+    if (b.action === "spcag") return _spcag(b);
+    if (b.action === "spccan") return _spccan(b);
     if (b.action === "mvimp") return _mvImp(b);
     if (b.action === "mecset") return _mecset(b);
     if (b.action === "mecoff") return _mecoff(b);
@@ -1373,7 +1471,8 @@ function _order(o) {
     }
     const _pr = _pre(o, cat, items, sub, byId);
     const pays = cat.pay && cat.pay.length ? cat.pay : ["cash"];
-    const pay = pays.indexOf(o.pay) >= 0 ? o.pay : pays[0];
+    const _sp = o.pay === "salary" ? _spPre(o, _pr, items, fee) : null; if (_sp && _sp.err) return _json(_sp.err);
+    const pay = _sp ? "salary" : (pays.indexOf(o.pay) >= 0 ? o.pay : pays[0]);
     const now = new Date(); const day = Utilities.formatDate(now, cat.tz || "Asia/Muscat", "yyMMdd");
     const pr = _props(); const cnt = (+pr.getProperty("C_" + day) || 0) + 1; pr.setProperty("C_" + day, String(cnt));
     const ord = { id: Utilities.getUuid(), number: "ORD-" + day + "-" + ("00" + cnt).slice(-3), ts: now.getTime(), biz: cat.biz || "",
@@ -1385,7 +1484,8 @@ function _order(o) {
     _sheet().appendRow([ord.number, now, ord.shop, ord.name, "'" + ord.phone, ord.area, ord.address, ord.pay, ord.subtotal, ord.fee, ord.total,
       items.map(function (i) { return i.name + " × " + i.qty + " " + i.unit; }).join("\n"), ord.notes, ord.id, JSON.stringify(ord)]);
     try { _sbQ("bridge_order", ord, ord.number); } catch (x) {}
-    const res = JSON.stringify({ ok: true, disc: ord.disc || 0, coupon: ord.coupon || "", ptsEarned: ord.ptsEarned || 0, ful: ord.ful || "", dcode: ord.dcode || "", number: ord.number, subtotal: sub, fee: ord.fee, total: ord.total, items: items, skipped: skipped, ts: ord.ts });
+    if (_sp) ord.sp = _spMake(ord, _sp);
+    const res = JSON.stringify({ ok: true, sp: ord.sp || null, disc: ord.disc || 0, coupon: ord.coupon || "", ptsEarned: ord.ptsEarned || 0, ful: ord.ful || "", dcode: ord.dcode || "", number: ord.number, subtotal: sub, fee: ord.fee, total: ord.total, items: items, skipped: skipped, ts: ord.ts });
     if (cid) cache.put("cid_" + cid, res, 21600);
     try { _statBump(ord.biz, "o", ord.total); } catch (x) {}
     if (cat.notify) _notify(cat, ord);
